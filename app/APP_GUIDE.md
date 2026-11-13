@@ -47,6 +47,8 @@ Compare the samples selected in the sidebar.
 - **Joined Table**: every variant found in any selected sample.
 - **Variants Shared by Selected Samples/Families**: only variants called in *all* selected samples.
 
+Click a row in either table, then use **Add from Common Variants** on the Candidate Variants tab to shortlist it.
+
 ## Common Genes by Patient Table
 
 Genes carrying variants across the selected samples. The bar chart shows how many selected samples have a variant in each gene. Set how many genes to show with **Top N genes**.
@@ -54,6 +56,8 @@ Genes carrying variants across the selected samples. The bar chart shows how man
 ## Candidate Variants
 
 Your shortlist of variants for review.
+
+The first time you open this tab, choose which **annotation columns** to include (e.g. CADD score, gnomAD frequency). Patient, phenotype, genotypes, gene, position, alleles and consequence are always included. Your choice is saved; change it any time with **Choose Annotation Columns**.
 
 1. Select a row in a variant table on another tab.
 2. Come back here and click the matching **Add from…** button.

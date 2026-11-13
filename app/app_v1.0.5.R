@@ -422,12 +422,13 @@ ui <- fluidPage(
             column(3, actionButton("cand_from_variant_type",   "Add from Variant Table",         class = "btn-primary")),
             column(3, actionButton("cand_from_genotype_table", "Add from Variants+Genotypes",    class = "btn-primary")),
             column(3, actionButton("cand_from_matching",       "Add from Matching ID Table",     class = "btn-primary")),
-            column(3, actionButton("cand_from_joined",         "Add from Joined Patients Table", class = "btn-primary"))
+            column(3, actionButton("cand_from_joined",         "Add from Common Variants",       class = "btn-primary"))
           ),
           br(),
           fluidRow(
             column(4, textInput("cand_new_col_name", "Add custom column:", placeholder = "e.g. Segregation")),
-            column(2, br(), actionButton("cand_add_col", "Add Column", class = "btn-info"))
+            column(2, br(), actionButton("cand_add_col", "Add Column", class = "btn-info")),
+            column(3, br(), actionButton("cand_choose_cols", "Choose Annotation Columns", class = "btn-default"))
           ),
           br(),
           DT::DTOutput("candidate_variants_table"),
@@ -588,7 +589,7 @@ server <- function(input, output, session) {
   # that are saved when inputs change and restored when switching back to that tab.
   saved_filters <- reactiveValues(gv = NULL, cv = NULL, cg = NULL)
 
-  get_tab_key <- function(tab) switch(tab,
+  get_tab_key <- function(tab) if (length(tab) != 1) NULL else switch(tab,
     "Genetic Variants"              = "gv",
     "Common Variants"               = "cv",
     "Common Genes by Patient Table" = "cg",
@@ -829,7 +830,7 @@ server <- function(input, output, session) {
       scrollX        = TRUE,
       scrollCollapse = TRUE,
       autoWidth      = FALSE,
-      pageLength     = 25,
+      pageLength     = 10,
       lengthMenu     = list(c(10, 25, 50, 100), c("10", "25", "50", "100")),
 
       initComplete = JS(sprintf("
@@ -1583,7 +1584,7 @@ server <- function(input, output, session) {
   output$Joined_Table <- renderDT({
     req(input$Patient)
     df <- Joined_Table()
-    make_dt(df, "Joined_Table", filter = "top")
+    make_dt(df, "Joined_Table", selection = "single", filter = "top")
   })
 
   output$Joined_Table_matching <- renderDT({
@@ -1655,11 +1656,39 @@ server <- function(input, output, session) {
   })
 
   # ── Candidate Variants ────────────────────────────────────────────────────
-  CAND_BASE_COLS <- c("Patient", "Patient_Phenotype", "Family_Genotypes",
-    "GeneName", "CHROM", "Pos", "Ref", "Alt",
-    "Consequence", "protein_change", "PHRED", "am_class", 
-    "db_pop_freq_max", "gnomAD_nhomalt_XX", "gnomAD_nhomalt_XY","Notes"
-  )
+  # Candidate table columns:
+  #   core columns (always) + annotation columns the user chose + Notes + custom
+  # The chosen annotation columns are saved in app_state/candidate_columns.json.
+  CAND_CORE_COLS <- c("Patient", "Patient_Phenotype", "Family_Genotypes",
+                      "GeneName", "CHROM", "Pos", "Ref", "Alt", "Consequence")
+  CAND_BASE_COLS <- c(CAND_CORE_COLS, "Notes")
+  # Preselected the first time (only those present in the data are offered)
+  CAND_DEFAULT_EXTRA <- c("protein_change", "PHRED", "am_class", "db_pop_freq_max",
+                          "gnomAD_nhomalt_XX", "gnomAD_nhomalt_XY")
+  CAND_COLS_FILE <- state_path("candidate_columns.json")
+
+  load_cand_cols <- function() {
+    if (!has_content(CAND_COLS_FILE)) return(NULL)        # not chosen yet
+    x <- tryCatch(jsonlite::fromJSON(CAND_COLS_FILE), error = function(e) NULL)
+    if (is.null(x)) NULL else as.character(unlist(x))
+  }
+  cand_extra_cols <- reactiveVal(load_cand_cols())
+
+  # Annotation columns that can be added (everything in the variant data that
+  # isn't already a core column)
+  available_cand_cols <- reactive({
+    setdiff(names(variants()), c(CAND_BASE_COLS, "ID"))
+  })
+  # The chosen columns, or the defaults that exist in the data if not chosen yet
+  current_cand_cols <- function() {
+    cand_extra_cols() %||% intersect(CAND_DEFAULT_EXTRA, available_cand_cols())
+  }
+
+  # Column order: core, chosen annotations, Notes, then custom columns
+  order_cand_cols <- function(df, extra = isolate(current_cand_cols())) {
+    first <- c(CAND_CORE_COLS, intersect(extra, names(df)), "Notes")
+    df[, c(intersect(first, names(df)), setdiff(names(df), first)), drop = FALSE]
+  }
 
   empty_candidates <- function(extra_cols = character()) {
     all_cols <- c(CAND_BASE_COLS, extra_cols)
@@ -1704,16 +1733,12 @@ server <- function(input, output, session) {
       Pos               = pull_field(variant_row, "Pos"),
       Ref               = pull_field(variant_row, "Ref"),
       Alt               = pull_field(variant_row, "Alt"),
-      Consequence       = pull_field(variant_row, "Consequence"),
-      protein_change    = pull_field(variant_row, "protein_change"),
-      PHRED             = pull_field(variant_row, "PHRED"),
-      am_class          = pull_field(variant_row, "am_class"),
-      db_pop_freq_max   = pull_field(variant_row, "db_pop_freq_max"),
-      gnomAD_nhomalt_XX = pull_field(variant_row, "gnomAD_nhomalt_XX"),
-      gnomAD_nhomalt_XY = pull_field(variant_row, "gnomAD_nhomalt_XY"),
-      Notes             = NA_character_
+      Consequence       = pull_field(variant_row, "Consequence")
     )
-    for (col in extra_cols) row[[col]] <- NA_character_
+    for (col in isolate(current_cand_cols())) row[[col]] <- pull_field(variant_row, col)
+    row$Notes <- NA_character_
+    # Existing custom columns start empty (never overwrite annotation values)
+    for (col in setdiff(extra_cols, names(row))) row[[col]] <- NA_character_
     as_tibble(row)
   }
 
@@ -1722,7 +1747,7 @@ server <- function(input, output, session) {
     all_cols <- union(names(current), names(new_row))
     for (col in setdiff(all_cols, names(current))) current[[col]] <- NA_character_
     for (col in setdiff(all_cols, names(new_row)))  new_row[[col]] <- NA_character_
-    candidate_variants(bind_rows(current, new_row %>% dplyr::select(all_of(all_cols))))
+    candidate_variants(order_cand_cols(bind_rows(current, new_row %>% dplyr::select(all_of(all_cols)))))
   }
 
   get_fam_geno <- function(row) {
@@ -1751,9 +1776,17 @@ server <- function(input, output, session) {
     NA_character_
   }
 
+  # TRUE when a row is selected; otherwise tells the user where to select one
+  has_selection <- function(selected, where) {
+    if (length(selected) > 0) return(TRUE)
+    showNotification(paste0("Select a row in ", where, " first, then click this button again."),
+                     type = "warning", duration = 5)
+    FALSE
+  }
+
   observeEvent(input$cand_from_variant_type, {
     cat(">>> cand_from_variant_type clicked, selected row:", input$Variant_Type_rows_selected, "\n")
-    req(input$Variant_Type_rows_selected)
+    if (!has_selection(input$Variant_Type_rows_selected, "the Genetic Variants table")) return()
     variant_row <- Variant_type_reac()[input$Variant_Type_rows_selected, , drop = FALSE]
     sel_id      <- pull_field(variant_row, "ID")
     extra_cols  <- setdiff(names(candidate_variants()), CAND_BASE_COLS)
@@ -1792,7 +1825,7 @@ server <- function(input, output, session) {
 
   observeEvent(input$cand_from_genotype_table, {
     cat(">>> cand_from_genotype_table clicked, selected row:", input$GeneList_Genotype_Table_rows_selected, "\n")
-    req(input$GeneList_Genotype_Table_rows_selected)
+    if (!has_selection(input$GeneList_Genotype_Table_rows_selected, "the Variants + Genotypes table")) return()
     row        <- GeneList_Genotype_Table()[input$GeneList_Genotype_Table_rows_selected, , drop = FALSE]
     extra_cols <- setdiff(names(candidate_variants()), CAND_BASE_COLS)
     add_candidate_row(build_candidate_row(row, pull_field(row, "Patient"),
@@ -1802,7 +1835,7 @@ server <- function(input, output, session) {
 
   observeEvent(input$cand_from_matching, {
     cat(">>> cand_from_matching clicked, selected row:", input$Matching_ID_Table_rows_selected, "\n")
-    req(input$Matching_ID_Table_rows_selected)
+    if (!has_selection(input$Matching_ID_Table_rows_selected, "the Matching ID table (Genetic Variants tab)")) return()
     row        <- Matching_ID_Table()[input$Matching_ID_Table_rows_selected, , drop = FALSE]
     sel_id     <- pull_field(row, "ID")
     anno_row   <- if (!is.na(sel_id)) {
@@ -1815,14 +1848,96 @@ server <- function(input, output, session) {
     showNotification("Variant added to candidates.", type = "message", duration = 3)
   })
 
+  # The Common Variants tab has two selectable tables; remember which one the
+  # user clicked last, so the button adds that row
+  last_common_table <- reactiveVal(NULL)
+  observeEvent(input$Joined_Table_rows_selected,          last_common_table("joined"))
+  observeEvent(input$Joined_Table_matching_rows_selected, last_common_table("shared"))
+
   observeEvent(input$cand_from_joined, {
-    cat(">>> cand_from_joined clicked, selected row:", input$Joined_Table_matching_rows_selected, "\n")
-    req(input$Joined_Table_matching_rows_selected)
-    row        <- Joined_Table_matching()[input$Joined_Table_matching_rows_selected, , drop = FALSE]
+    sel_joined <- input$Joined_Table_rows_selected
+    sel_shared <- input$Joined_Table_matching_rows_selected
+    use <- last_common_table()
+    # fall back to whichever table still has a selection
+    if (identical(use, "joined") && length(sel_joined) == 0) use <- NULL
+    if (identical(use, "shared") && length(sel_shared) == 0) use <- NULL
+    if (is.null(use)) use <- if (length(sel_shared) > 0) "shared" else if (length(sel_joined) > 0) "joined"
+    if (is.null(use)) {
+      has_selection(NULL, "a Common Variants table")
+      return()
+    }
+    cat(">>> cand_from_joined clicked, table:", use, "\n")
+    row <- if (use == "joined") Joined_Table()[sel_joined, , drop = FALSE]
+           else                 Joined_Table_matching()[sel_shared, , drop = FALSE]
     extra_cols <- setdiff(names(candidate_variants()), CAND_BASE_COLS)
     add_candidate_row(build_candidate_row(row, NA_character_,
                                           get_pheno_term(row), get_fam_geno(row), extra_cols))
     showNotification("Variant added to candidates.", type = "message", duration = 3)
+  })
+
+  # ── Choose annotation columns ─────────────────────────────────────────────
+  show_cand_cols_dialog <- function(first_time = FALSE) {
+    showModal(modalDialog(
+      title = "Candidate table: annotation columns",
+      p(strong("Always included: "), "Patient, phenotype, family genotypes, gene, CHROM, Pos, Ref, Alt, Consequence, Notes and your custom columns."),
+      selectizeInput("cand_cols_choice", "Also include these columns (shown in this order):",
+                     choices = available_cand_cols(), selected = current_cand_cols(),
+                     multiple = TRUE, width = "100%",
+                     options = list(plugins = list("remove_button"),
+                                    placeholder = "Type to search your columns")),
+      helpText("Your choice is saved and used for every candidate you add. Candidates already in the table are updated too."),
+      if (first_time) helpText("You can change this any time with the 'Choose Annotation Columns' button."),
+      footer = tagList(modalButton("Cancel"),
+                       actionButton("cand_cols_save", "Save", class = "btn-primary")),
+      easyClose = FALSE
+    ))
+  }
+
+  observeEvent(input$cand_choose_cols, show_cand_cols_dialog())
+
+  # First visit to the tab with no saved choice: ask once per session
+  cand_cols_prompted <- FALSE
+  observeEvent(input$main_tabs, {
+    if (identical(input$main_tabs, "Candidate Variants") && is.null(cand_extra_cols()) &&
+        !cand_cols_prompted && length(available_cand_cols()) > 0) {
+      cand_cols_prompted <<- TRUE
+      show_cand_cols_dialog(first_time = TRUE)
+    }
+  })
+
+  observeEvent(input$cand_cols_save, {
+    sel <- as.character(input$cand_cols_choice %||% character(0))
+    tryCatch(jsonlite::write_json(sel, CAND_COLS_FILE), error = function(e)
+      showNotification("Could not save the column choice to app_state.", type = "error"))
+    cand_extra_cols(sel)
+
+    # Update candidates already in the table
+    df <- candidate_variants()
+    if (nrow(df) > 0) {
+      # drop deselected annotation columns (values come from the variant data,
+      # so nothing is lost); Notes and custom columns are never touched
+      anno_in_df <- intersect(setdiff(names(df), CAND_BASE_COLS), available_cand_cols())
+      df <- df[, setdiff(names(df), setdiff(anno_in_df, sel)), drop = FALSE]
+      # fill newly chosen columns from the variant data (matched on CHROM/Pos/Ref/Alt)
+      to_add <- setdiff(sel, names(df))
+      if (length(to_add) > 0) {
+        keys <- c("CHROM", "Pos", "Ref", "Alt")
+        v <- variants()
+        if (all(keys %in% names(v)) && all(keys %in% names(df))) {
+          lookup <- v[, c(keys, to_add), drop = FALSE] %>%
+            mutate(across(everything(), as.character)) %>%
+            distinct(across(all_of(keys)), .keep_all = TRUE)
+          df <- df %>% mutate(across(all_of(keys), as.character)) %>%
+            left_join(lookup, by = keys)
+        } else {
+          for (col in to_add) df[[col]] <- NA_character_
+        }
+      }
+      candidate_variants(order_cand_cols(df, sel))
+    }
+    removeModal()
+    showNotification("Candidate columns saved. Click Save Changes to keep the updated table.",
+                     type = "message", duration = 5)
   })
 
   observeEvent(input$cand_add_col, {
@@ -1844,7 +1959,7 @@ server <- function(input, output, session) {
       selection = "single",
       editable = list(target = "cell"),
       filter    = "top",
-      options = list(scrollX=TRUE, pageLength = 15)
+      options = list(scrollX=TRUE, pageLength = 10)
     )
   })
 
