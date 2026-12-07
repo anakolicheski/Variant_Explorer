@@ -183,6 +183,21 @@ get_protein_domains <- function(gene_symbol) {
   res
 }
 
+# Domain colours are keyed on the domain NAME, so every region with the same
+# name (e.g. all "Disordered" regions) gets the same colour, and the plot legend
+# and the summary table agree. Disordered regions are always light grey.
+DOMAIN_PALETTE   <- c("#FF8833", "#51C6E6", "#DFA32D", "#8FD17E", "#E7A1C9", "#C2A5CF")
+DISORDERED_COLOR <- "#C8C8C8"
+domain_fill <- function(nm) {
+  nm      <- as.character(nm)
+  is_dis  <- grepl("^disordered$", trimws(nm), ignore.case = TRUE)
+  typed   <- unique(nm[!is_dis])
+  pal     <- setNames(rep_len(DOMAIN_PALETTE, length(typed)), typed)
+  out     <- unname(pal[nm])
+  out[is_dis] <- DISORDERED_COLOR
+  out
+}
+
 # GRanges for trackViewer. With no domains, a plain grey bar for the protein
 # is drawn, so the variants are still shown.
 domains_to_features <- function(dom_res, seq_name, prot_len) {
@@ -197,7 +212,7 @@ domains_to_features <- function(dom_res, seq_name, prot_len) {
   d  <- d[!is.na(d$start) & !is.na(d$end), , drop = FALSE]
   gr <- GRanges(seq_name, IRanges(d$start, d$end))
   names(gr) <- d$name
-  mcols(gr)$fill   <- rep_len(c("#FF8833", "#51C6E6", "#DFA32D", "#AAAAAA"), nrow(d))
+  mcols(gr)$fill   <- domain_fill(d$name)
   mcols(gr)$height <- 0.08
   gr
 }
@@ -375,19 +390,42 @@ lolliplotServer <- function(id, variant_data_reactive = NULL, pheno, list_of_fil
       features <- domains_to_features(dom, seq_name, prot_len)
       seqlengths(features) <- setNames(as.integer(prot_len), seq_name)
 
-      variant_gr <- GRanges(seq_name, IRanges(start = df$AA_pos, width = 1),
-                            names = paste0("var", seq_along(df$AA_pos)))
+      variant_gr <- GRanges(seq_name, IRanges(start = df$AA_pos, width = 1))
       mcols(variant_gr)$score <- 1
       cols <- unname(CONSEQUENCE_COLORS[as.character(df$Consequence)])
       cols[is.na(cols)] <- "black"
       mcols(variant_gr)$color <- cols
+
+      # Protein change shown above each lollipop, tilted 45 degrees.
+      # Falls back to "p.<position>" when protein_change is missing.
+      pc  <- if ("protein_change" %in% names(df)) as.character(df$protein_change) else rep(NA_character_, nrow(df))
+      pos <- df$AA_pos
+      csq <- as.character(df$Consequence)
+      aa1 <- str_extract(pc, "^[A-Z]")                     # reference amino acid, if any
+      pfx <- ifelse(is.na(aa1), "p.", aa1)
+      labels <- dplyr::case_when(
+        csq == "frameshift_variant"                     ~ paste0(pfx, pos, "fs"),  # e.g. Q32fs
+        csq == "synonymous_variant"                     ~ paste0(pfx, pos, "="),   # e.g. L1791=
+        is.na(pc) | !grepl("\\d", pc) | grepl("-", pc)  ~ paste0("p.", pos),
+        TRUE                                            ~ pc                       # E2853K, K2848*
+      )
+      names(variant_gr) <- labels
+      mcols(variant_gr)$label.parameter.rot <- 45
+     
+
+      # Legend for lollipop colours: only the consequences present in this gene
+      present    <- unique(as.character(df$Consequence))
+      leg_cols   <- CONSEQUENCE_COLORS[present]
+      leg_cols[is.na(leg_cols)] <- "black"
+      names(leg_cols) <- gsub("_", " ", present)
 
       plot_range <- GRanges(seq_name, IRanges(1L, as.integer(prot_len)))
       dom_label  <- if (nrow(dom$domains) > 0) dom$source else
                     if (dom$source == "not available") "lookup failed (offline?)" else "none found"
       plot_title <- paste0(gene, "  |  Protein domains: ", dom_label,
                            "  |  n = ", nrow(df), " variant", if (nrow(df) == 1) "" else "s")
-      lolliplot(variant_gr, features, ranges = plot_range)
+      lolliplot(variant_gr, features, ranges = plot_range,
+                ylab = "", yaxis = FALSE, legend = leg_cols)
       title(main = plot_title, cex.main = 0.95, font.main = 1, col.main = "#444444")
       invisible()
     }
@@ -450,11 +488,15 @@ lolliplotServer <- function(id, variant_data_reactive = NULL, pheno, list_of_fil
           Type        = "Domain",
           Position    = paste0(d$start, "-", d$end),
           Description = d$name,
-          Color       = rep_len(c("#FF8833", "#51C6E6", "#DFA32D", "#AAAAAA"), nrow(d)),
+          Color       = domain_fill(d$name),
           stringsAsFactors = FALSE))
       } else variant_tbl
 
-      DT::datatable(combined_tbl, rownames = FALSE, options = list(pageLength = 5))
+      # Color is kept in the data (handy for debugging) but hidden from view
+      color_idx <- which(names(combined_tbl) == "Color") - 1L
+      DT::datatable(combined_tbl, rownames = FALSE,
+                    options = list(pageLength = 25,
+                                   columnDefs = list(list(visible = FALSE, targets = color_idx))))
     })
   })
 }

@@ -1363,13 +1363,23 @@ server <- function(input, output, session) {
   
   output$Phenotypes_Table <- renderDT({
     make_dt(
-      pheno_rv(),
+      isolate(pheno_rv()),          # isolate: edits no longer rebuild the table
       "Phenotypes_Table",
       selection = "single",
       filter    = "top",
       editable  = list(target = "cell")
     )
   }, server = TRUE)
+  
+  pheno_proxy <- dataTableProxy("Phenotypes_Table")
+  
+  # Push new data into the existing table without resetting paging/page length.
+  # Columns must be in the displayed order (saved layouts can reorder them).
+  refresh_pheno <- function(df) {
+    df <- df[, displayed_col_order("Phenotypes_Table", names(df)), drop = FALSE]
+    replaceData(pheno_proxy, df, resetPaging = FALSE,
+                rownames = FALSE, clearSelection = "none")
+  }
 
   # make_dt() can reorder columns from a saved layout, so DT's 0-based column
   # index refers to the DISPLAYED order, not pheno_rv()'s order. Map it back
@@ -1388,18 +1398,22 @@ server <- function(input, output, session) {
     req(!is.na(col))
     df[[col]][info$row] <- DT::coerceValue(info$value, df[[col]][info$row])
     pheno_rv(df)
+    refresh_pheno(df)
   })
-
+  
   observeEvent(input$pheno_add_row, {
     df      <- pheno_rv()
     new_row <- as_tibble(setNames(replicate(ncol(df), NA_character_, simplify = FALSE), names(df)))
-    pheno_rv(bind_rows(df, new_row))
+    df      <- bind_rows(new_row, df)        # new row first, so it's on page 1
+    pheno_rv(df)
+    refresh_pheno(df)
   })
-
+  
   observeEvent(input$pheno_delete_row, {
     req(input$Phenotypes_Table_rows_selected)
-    df <- pheno_rv()
-    pheno_rv(df[-input$Phenotypes_Table_rows_selected, , drop = FALSE])
+    df <- pheno_rv()[-input$Phenotypes_Table_rows_selected, , drop = FALSE]
+    pheno_rv(df)
+    refresh_pheno(df)
   })
 
   observeEvent(input$pheno_save, {
@@ -1511,10 +1525,11 @@ server <- function(input, output, session) {
       tbl
     })
     joined_gene_table <- map(genotype_forgene_tables,
-                             ~ left_join(.x, Variant_type_reac(), by = "ID",
+                             ~ inner_join(.x, Variant_type_reac(), by = "ID",
                                          suffix = c("_genotypes", "_variants")))
     big_joined <- bind_rows(joined_gene_table) %>%
-      filter(if_any(everything(), ~ str_detect(as.character(.), "Het|Hom.Alt")))
+      filter(if_any(everything(), ~ str_detect(as.character(.), "Het|Hom.Alt"))) %>%
+      filter(!is.na(GeneName), !GeneName %in% c("", "-", "."))
 
     summary <- big_joined %>%
       group_by(GeneName) %>%
@@ -1625,7 +1640,7 @@ server <- function(input, output, session) {
       sprintf("%d patients selected | no genes shared by 2+ patients (showing all)",
               n_patients)
     }
-
+    x_max <- max(plot_df$Num_Patients)
     ggplot(plot_df, aes(x = Num_Patients, y = GeneName, fill = Num_Patients)) +
       geom_col(width = 0.7, colour = "white", linewidth = 0.3) +
       geom_text(aes(label = Num_Patients),
@@ -1633,17 +1648,15 @@ server <- function(input, output, session) {
       scale_fill_gradient(low = "#a8d5e2", high = "#1a6b8a",
                           limits = c(1, max(n_patients, 2)),
                           name   = "Patients") +
-      scale_x_continuous(
-        breaks = seq(1, n_patients),
-        limits = c(0, n_patients + 0.8),
-        expand = c(0, 0)
-      ) +
+  
+    scale_x_continuous(breaks = seq_len(x_max), limits = c(0, x_max + 0.8), expand = c(0, 0)) +
       labs(
         title    = sprintf("Top %d genes by number of patients with a variant", top_n),
         subtitle = subtitle_txt,
         x        = "Number of patients with a variant in this gene",
         y        = NULL
       ) +
+      
       theme_minimal(base_size = 13) +
       theme(
         panel.grid.major.y = element_blank(),

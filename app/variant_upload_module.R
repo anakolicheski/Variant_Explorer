@@ -231,7 +231,8 @@ variantUploadServer <- function(id, anno_dir = "annotations", geno_dir = "New_ge
         
         df <- read_delim(input$variant_file$datapath, delim = delim, quote = "\"",
                         col_names = TRUE, trim_ws = TRUE, show_col_types = FALSE,
-                        escape_double = FALSE, escape_backslash = FALSE)
+                        escape_double = FALSE, escape_backslash = FALSE, 
+                        col_types = cols(.default = col_character()))
         
         names(df) <- names(df) %>% str_trim() %>% str_replace_all('["\'\']', '')
         unnamed <- names(df) == "" | grepl("^\\.\\.\\.\\d", names(df))
@@ -361,7 +362,7 @@ variantUploadServer <- function(id, anno_dir = "annotations", geno_dir = "New_ge
         anno <- df %>%
           dplyr::transmute(
             CHROM = as.character(!!sym(input$chr_col)),
-            Pos = as.numeric(as.character(!!sym(input$pos_col))),
+            Pos = as.character(!!sym(input$pos_col)),
             Ref = as.character(!!sym(input$ref_col)),
             Alt = as.character(!!sym(input$alt_col)),
             ID = paste(!!sym(input$chr_col), !!sym(input$pos_col), 
@@ -472,7 +473,7 @@ variantUploadServer <- function(id, anno_dir = "annotations", geno_dir = "New_ge
         }
         
         # Clean numeric
-        num_cols <- c("Pos", "PHRED", "gnomADe_AF")
+        num_cols <- c("PHRED", "gnomADe_AF")
         anno <- ensure_numeric(anno, num_cols)
         
         # Clean consequences
