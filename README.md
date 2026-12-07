@@ -40,7 +40,7 @@ BiocManager::install(c("trackViewer", "GenomicRanges"))
 ## Installation
 
 ```bash
-git clone "link --- still a place holder here"
+git clone "https://github.com/anakolicheski/Variant_Explorer"
 cd Variant_Explorer/app
 ```
 
